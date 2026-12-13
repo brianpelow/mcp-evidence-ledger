@@ -78,3 +78,20 @@ def test_inserted_record_detected(store, tmp_path):
 
     result = verify_chain(store.read_all())
     assert not result.ok
+
+def test_chain_verifies_whatever_actor_the_agent_claims(tmp_path):
+    """Integrity is not identity (see the README).
+
+    Nothing checks the actor string. A record naming a person who never acted
+    verifies exactly as a genuine one does. If this test ever fails because
+    actors are being checked, update the README paragraph it documents.
+    """
+    from ledger.store import LedgerStore
+    from ledger.verify import verify_chain
+
+    store = LedgerStore(tmp_path / "ledger.jsonl")
+    store.append("agent-7", "deploy", "payments-api", {"version": "1.4.2"})
+    store.append("jane.doe", "approve", "payments-api", {"note": "written by agent-7"})
+    result = verify_chain(store.read_all())
+    assert result.ok
+    assert [r.actor for r in store.read_all()] == ["agent-7", "jane.doe"]

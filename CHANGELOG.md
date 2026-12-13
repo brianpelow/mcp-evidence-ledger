@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+- README: what the hash chain does not prove. The actor field is asserted by the calling agent; the chain guarantees integrity, not identity.
+- A test that documents it: a record naming an actor who never acted verifies like any other.
+
 ## [0.1.0] - 2026-08-03
 
 ### Added
