@@ -66,6 +66,8 @@ uv run evidence-ledger --path ./evidence.ledger.jsonl stats
 
 The agent supplies the semantics (`actor`, `action`, `target`, `details`). The ledger owns the integrity fields (`seq`, `timestamp`, `prev_hash`, `record_hash`) -- an agent cannot forge a hash or a sequence number, because it never computes them.
 
+**What the hash chain does not prove.** The `actor` field is whatever the calling agent supplies. The chain proves that no record was altered, removed or reordered after it was written. It does not prove that the named actor was the one who acted, or that anyone authorized the action. An agent that writes `actor: "jane.doe"` produces a record that verifies perfectly. Read the ledger as an integrity guarantee over asserted identities. Binding each record to a verified principal is open work, and this repo does not claim it.
+
 ## Optional: a governance lens
 
 The core is generic -- any actor, any action. An optional layer maps actions onto the governance failure taxonomy shared across the portfolio (deployment authorization, change management, data governance, and so on), so an evidence ledger can be read through a governance lens without the core depending on it.
