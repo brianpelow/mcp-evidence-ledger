@@ -68,6 +68,10 @@ The agent supplies the semantics (`actor`, `action`, `target`, `details`). The l
 
 **What the hash chain does not prove.** The `actor` field is whatever the calling agent supplies. The chain proves that no record was altered, removed or reordered after it was written. It does not prove that the named actor was the one who acted, or that anyone authorized the action. An agent that writes `actor: "jane.doe"` produces a record that verifies perfectly. Read the ledger as an integrity guarantee over asserted identities. Binding each record to a verified principal is open work, and this repo does not claim it.
 
+**What verify can and cannot see.** A hash chain does not notice records removed from its end: what is left is a shorter chain that still verifies. The store keeps the last sequence and hash it wrote in a `.head` file next to the log, and `verify` compares the two, so that removal is reported. Someone who rewrites the log and the `.head` file together is not caught. If that matters, keep the latest receipt hash somewhere the writer cannot reach.
+
+`verify` exits 1 when the ledger does not verify, so it can gate a pipeline. Appends hold an exclusive lock, and the store refuses to append to a log that no longer matches what it last wrote.
+
 ## Optional: a governance lens
 
 The core is generic -- any actor, any action. An optional layer maps actions onto the governance failure taxonomy shared across the portfolio (deployment authorization, change management, data governance, and so on), so an evidence ledger can be read through a governance lens without the core depending on it.
