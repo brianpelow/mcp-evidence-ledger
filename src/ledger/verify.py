@@ -22,6 +22,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from ledger.record import GENESIS_HASH, Record
+from ledger.store import LedgerStore
 
 
 @dataclass
@@ -47,6 +48,8 @@ class VerifyResult:
                 f"INTACT: {self.records_checked} records verified, "
                 f"chain unbroken from genesis to head."
             )
+        if self.break_seq is None:
+            return f"TAMPERED: {self.break_reason}."
         return (
             f"TAMPERED: chain broken at seq {self.break_seq} -- {self.break_reason} "
             f"({self.records_checked} records checked before the break)."
@@ -103,3 +106,44 @@ def verify_chain(records: list[Record]) -> VerifyResult:
         expected_seq += 1
 
     return VerifyResult(ok=True, records_checked=len(records))
+
+
+def verify_store(store: LedgerStore) -> VerifyResult:
+    """Verify a ledger on disk: the chain, plus the two failures a chain cannot see.
+
+    A hash chain links each record to the one before it, so removing records from
+    the end leaves a shorter chain that still verifies. The head sidecar records
+    what the store last wrote, which exposes that. Someone who edits the log and the
+    sidecar together is not caught here; keep a receipt hash somewhere else for that.
+    """
+    try:
+        records = store.read_all()
+    except (ValueError, KeyError, TypeError) as exc:
+        return VerifyResult(
+            ok=False, records_checked=0, break_reason=f"the log has an unreadable line ({exc})"
+        )
+
+    result = verify_chain(records)
+    seen = store.sidecar()
+    if not result.ok or seen is None:
+        return result
+
+    last_seq = records[-1].seq if records else -1
+    if seen.seq > last_seq:
+        return VerifyResult(
+            ok=False,
+            records_checked=len(records),
+            break_seq=last_seq + 1,
+            break_reason=(
+                f"records removed from the end: the store wrote up to seq {seen.seq}, "
+                f"the log ends at seq {last_seq}"
+            ),
+        )
+    if seen.seq == last_seq and records and seen.head_hash != records[-1].record_hash:
+        return VerifyResult(
+            ok=False,
+            records_checked=len(records) - 1,
+            break_seq=last_seq,
+            break_reason="the last record is not the one the store wrote",
+        )
+    return result

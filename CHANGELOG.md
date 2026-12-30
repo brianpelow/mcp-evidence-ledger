@@ -1,5 +1,21 @@
 # Changelog
 
+## 2026-12-30
+
+### Fixed
+- **Removing the newest records went unnoticed.** `verify` now compares the log with the last record the store wrote.
+- `verify` exits 1 when the ledger does not verify. It used to exit 0.
+- Appends take the exclusive lock the documentation promised. Two writers could fork the chain.
+- A crash between writing a record and its head file no longer forks the chain.
+- An unreadable line is reported as tampering instead of stopping the command.
+
+### Added
+- README section on what `verify` can and cannot see.
+
+### Security
+- GitHub Actions are pinned to commit hashes, and workflows run with read-only tokens unless a job needs more.
+- The dependency lock file is committed, checked in CI and refreshed.
+
 ## [Unreleased]
 
 ### Added

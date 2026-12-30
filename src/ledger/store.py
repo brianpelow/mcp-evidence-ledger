@@ -2,15 +2,16 @@
 
 The ledger is a JSONL file -- one record per line -- chosen deliberately over a
 binary store so the audit trail is human-inspectable. You can `cat` a ledger and
-read every action an agent took. A sidecar `.head` file holds the current head
-hash and sequence for O(1) appends without re-reading the whole file.
+read every action an agent took. A sidecar `.head` file records the last sequence
+and hash the store wrote. The log is the authority for appends; the sidecar is a
+second witness, which is what makes removal of the newest records visible.
 
 The store exposes append and read. It deliberately exposes NO update and NO
 delete: append-only is the integrity guarantee. If a record is altered or
 removed by editing the file directly -- outside this store -- the verifier
 detects it. That is the point, not a weakness.
 
-Concurrency note: appends take an exclusive lock on the head file so two writers
+Concurrency note: appends take an exclusive lock on a `.lock` file so two writers
 cannot interleave and fork the chain. This is a local-state tool, not a
 distributed ledger; the lock covers the single-host multi-process case.
 """
@@ -19,10 +20,40 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
 from ledger.record import GENESIS_HASH, Record
+
+
+class LedgerIntegrityError(Exception):
+    """The log does not match what the store last wrote. Appending would hide it."""
+
+
+@contextmanager
+def _exclusive(path: Path) -> Iterator[None]:
+    """Hold an exclusive lock on `path` across processes on one host."""
+    with open(path, "a+b") as fh:
+        if os.name == "nt":
+            import msvcrt
+
+            fh.seek(0)
+            msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)
+            try:
+                yield
+            finally:
+                fh.seek(0)
+                msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
 
 
 @dataclass
@@ -43,6 +74,7 @@ class LedgerStore:
     def __init__(self, path: str | Path) -> None:
         self._path = Path(path)
         self._head_path = self._path.with_suffix(self._path.suffix + ".head")
+        self._lock_path = self._path.with_suffix(self._path.suffix + ".lock")
 
     # --- head management ---------------------------------------------------
 
@@ -59,6 +91,14 @@ class LedgerStore:
             # Head is a cache; if it is corrupt, rebuild from the log.
             return self._rebuild_head()
 
+    def sidecar(self) -> Head | None:
+        """The last head this store wrote, or None if the sidecar is missing or unreadable."""
+        try:
+            data = json.loads(self._head_path.read_text(encoding="utf-8"))
+            return Head(seq=int(data["seq"]), head_hash=str(data["head_hash"]))
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+
     def _write_head(self, head: Head) -> None:
         self._head_path.write_text(
             json.dumps({"seq": head.seq, "head_hash": head.head_hash}),
@@ -66,19 +106,42 @@ class LedgerStore:
         )
 
     def _rebuild_head(self) -> Head:
-        """Reconstruct the head by reading the log's last line. Self-healing."""
+        """Read the head from the log's last line, seeking from the end of the file."""
         if not self._path.exists():
             return Head(seq=-1, head_hash=GENESIS_HASH)
-        last = None
-        with open(self._path, encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                if line:
-                    last = line
-        if last is None:
+        with open(self._path, "rb") as f:
+            position = f.seek(0, os.SEEK_END)
+            tail = b""
+            while position > 0 and b"\n" not in tail.strip():
+                step = min(4096, position)
+                position -= step
+                f.seek(position)
+                tail = f.read(step) + tail
+        last = tail.strip().rsplit(b"\n", 1)[-1]
+        if not last:
             return Head(seq=-1, head_hash=GENESIS_HASH)
         rec = json.loads(last)
         return Head(seq=rec["seq"], head_hash=rec["record_hash"])
+
+    def _head_for_append(self) -> Head:
+        """The head to chain from.
+
+        The log decides. If the sidecar is behind it, a previous writer stopped
+        between the two writes and the log is right. If the sidecar is ahead, or
+        disagrees about the same record, the log was changed outside the store,
+        and appending would bury the evidence.
+        """
+        log_head = self._rebuild_head()
+        seen = self.sidecar()
+        if seen is not None and (
+            seen.seq > log_head.seq
+            or (seen.seq == log_head.seq and seen.head_hash != log_head.head_hash)
+        ):
+            raise LedgerIntegrityError(
+                f"the store last wrote seq {seen.seq}, but the log now ends at seq "
+                f"{log_head.seq} or its last record differs; run verify before appending"
+            )
+        return log_head
 
     # --- append ------------------------------------------------------------
 
@@ -86,22 +149,23 @@ class LedgerStore:
                timestamp: str | None = None) -> Record:
         """Append a new evidence record and return it with its receipt hash."""
         self._path.parent.mkdir(parents=True, exist_ok=True)
-        head = self._read_head()
-        record = Record.create(
-            seq=head.seq + 1,
-            actor=actor,
-            action=action,
-            target=target,
-            details=details,
-            prev_hash=head.head_hash,
-            timestamp=timestamp,
-        )
-        line = json.dumps(record.to_dict(), sort_keys=True, separators=(",", ":"))
-        with open(self._path, "a", encoding="utf-8") as f:
-            f.write(line + "\n")
-            f.flush()
-            os.fsync(f.fileno())
-        self._write_head(Head(seq=record.seq, head_hash=record.record_hash))
+        with _exclusive(self._lock_path):
+            head = self._head_for_append()
+            record = Record.create(
+                seq=head.seq + 1,
+                actor=actor,
+                action=action,
+                target=target,
+                details=details,
+                prev_hash=head.head_hash,
+                timestamp=timestamp,
+            )
+            line = json.dumps(record.to_dict(), sort_keys=True, separators=(",", ":"))
+            with open(self._path, "a", encoding="utf-8", newline="\n") as f:
+                f.write(line + "\n")
+                f.flush()
+                os.fsync(f.fileno())
+            self._write_head(Head(seq=record.seq, head_hash=record.record_hash))
         return record
 
     # --- read --------------------------------------------------------------

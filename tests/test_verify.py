@@ -11,9 +11,10 @@ import json
 
 import pytest
 
+from ledger.cli import main
 from ledger.record import Record
 from ledger.store import LedgerStore
-from ledger.verify import verify_chain
+from ledger.verify import verify_chain, verify_store
 
 
 @pytest.fixture
@@ -95,3 +96,28 @@ def test_chain_verifies_whatever_actor_the_agent_claims(tmp_path):
     result = verify_chain(store.read_all())
     assert result.ok
     assert [r.actor for r in store.read_all()] == ["agent-7", "jane.doe"]
+
+
+def test_removing_the_newest_records_is_detected(store, tmp_path):
+    path = tmp_path / "t.ledger.jsonl"
+    lines = path.read_text(encoding="utf-8").splitlines()
+    path.write_text("\n".join(lines[:3]) + "\n", encoding="utf-8")
+    assert verify_chain(store.read_all()).ok  # the chain alone cannot see it
+    result = verify_store(store)
+    assert not result.ok
+    assert result.break_seq == 3
+
+
+def test_unreadable_line_is_reported_not_raised(store, tmp_path):
+    path = tmp_path / "t.ledger.jsonl"
+    path.write_text(path.read_text(encoding="utf-8") + "not json\n", encoding="utf-8")
+    assert not verify_store(store).ok
+
+
+def test_cli_verify_exits_nonzero_when_tampered(store, tmp_path, monkeypatch, capsys):
+    path = tmp_path / "t.ledger.jsonl"
+    monkeypatch.setattr("sys.argv", ["evidence-ledger", "--path", str(path), "verify"])
+    assert main() == 0
+    path.write_text(path.read_text(encoding="utf-8").replace('"n":1', '"n":7'), encoding="utf-8")
+    assert main() == 1
+    assert "TAMPERED" in capsys.readouterr().out

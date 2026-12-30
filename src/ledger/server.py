@@ -29,7 +29,7 @@ from pathlib import Path
 from ledger.governance import concern_for
 from ledger.query import query, stats
 from ledger.store import LedgerStore
-from ledger.verify import verify_chain
+from ledger.verify import verify_store
 
 
 def _ledger_path() -> Path:
@@ -61,7 +61,7 @@ def tool_append_record(actor: str, action: str, target: str,
 
 
 def tool_verify_ledger() -> dict:
-    result = verify_chain(_store().read_all())
+    result = verify_store(_store())
     return {**result.to_dict(), "summary": result.summary()}
 
 

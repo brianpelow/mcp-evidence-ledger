@@ -9,6 +9,7 @@ exists precisely to catch unintended changes to the hashing.
 
 import sys
 from pathlib import Path
+
 sys.path.insert(0, str(Path(__file__).parent / "src"))
 from ledger.store import LedgerStore
 
